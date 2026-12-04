@@ -4,25 +4,132 @@ const summary = document.querySelector("#summary");
 const scenario = document.querySelector("#scenario");
 const loadButton = document.querySelector("#load-button");
 const cancelButton = document.querySelector("#cancel-button");
+
 let activeController = null;
 let serial = 0;
+cancelButton.disabled = true;
+
 function setStatus(message, kind = "info") {
   status.textContent = message;
   status.dataset.kind = kind;
 }
+
 function renderParcels(items) {
-  // TODO 1: выведите карточки доставок через createElement/textContent.
-  // Пустой массив должен отображаться сообщением, а не ошибкой.
+  list.innerHTML = "";
+  summary.textContent = `Найдено доставок: ${items.length}`;
+
+  if (items.length === 0) {
+    const emptyMessage = document.createElement("li");
+    emptyMessage.className = "empty-state";
+    emptyMessage.textContent = "Список доставок пуст.";
+    list.appendChild(emptyMessage);
+    return;
+  }
+
+  items.forEach((item) => {
+    const li = document.createElement("li");
+    li.className = "parcel-card";
+
+    const title = document.createElement("strong");
+    title.textContent = item.title || item.name || `Посылка #${item.id ?? "без номера"}`;
+
+    const details = document.createElement("span");
+    const statusText = item.status ? `Статус: ${item.status}` : "";
+    const cityText = item.city || item.destination ? ` • Куда: ${item.city || item.destination}` : "";
+    details.textContent = `${statusText}${cityText}`;
+
+    li.appendChild(title);
+    if (details.textContent) {
+      li.appendChild(document.createElement("br"));
+      li.appendChild(details);
+    }
+
+    list.appendChild(li);
+  });
 }
+
 async function loadParcels() {
-  // TODO 2: для каждого запроса создайте новый AbortController, signal и таймер 2500 мс.
-  // При новом запросе отменяйте предыдущий; serial поможет игнорировать устаревший ответ.
-  // TODO 3: различайте HTTP 503 (response.ok === false), ошибку JSON.parse/response.json(),
-  // AbortError (вручную или по тайм-ауту), сетевые ошибки.
-  // TODO 4: используйте try/catch/finally, очищайте таймер и возвращайте состояние кнопок.
-  setStatus("TODO: реализуйте безопасный запрос");
+  if (activeController) {
+    activeController.abort("SUPERSEDED");
+  }
+
+  const currentSerial = ++serial;
+
+  const controller = new AbortController();
+  activeController = controller;
+
+  const timeoutId = setTimeout(() => {
+    controller.abort("TIMEOUT");
+  }, 2500);
+  cancelButton.disabled = false;
+  setStatus("Загрузка данных...", "loading");
+
+  try {
+    const mode = scenario ? scenario.value : "ok";
+    const response = await fetch(`/api/parcels?mode=${encodeURIComponent(mode)}`, {
+      signal: controller.signal,
+    });
+
+    if (currentSerial !== serial) return;
+
+
+    if (!response.ok) {
+      if (response.status === 503) {
+        throw new Error("HTTP_503");
+      }
+      throw new Error(`HTTP_${response.status}`);
+    }
+
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      throw new Error("INVALID_JSON");
+    }
+
+    if (currentSerial !== serial) return;
+
+    const items = Array.isArray(data) ? data : data?.items;
+    if (!Array.isArray(items)) {
+      throw new Error("INVALID_FORMAT");
+    }
+
+    renderParcels(items);
+    setStatus(`Успешно загружено элементов: ${items.length}`, "success");
+
+  } catch (err) {
+    if (controller.signal.reason === "SUPERSEDED" || currentSerial !== serial) {
+      return;
+    }
+
+    if (err.name === "AbortError" || controller.signal.aborted) {
+      if (controller.signal.reason === "TIMEOUT") {
+        setStatus("Ошибка: превышено время ожидания (тайм-аут 2500 мс).", "error");
+      } else {
+        setStatus("Запрос отменён пользователем.", "warning");
+      }
+    } else if (err.message === "HTTP_503") {
+      setStatus("Сервис временно недоступен (HTTP 503). Попробуйте позже.", "error");
+    } else if (err.message === "INVALID_JSON" || err.message === "INVALID_FORMAT") {
+      setStatus("Ошибка обработки данных: сервер вернул некорректный JSON.", "error");
+    } else if (err.message.startsWith("HTTP_")) {
+      setStatus(`Ошибка сервера: ${err.message.replace("_", " ")}.`, "error");
+    } else {
+      setStatus("Сетевая ошибка: проверьте подключение к серверу.", "error");
+    }
+  } finally {
+    clearTimeout(timeoutId);
+    if (activeController === controller) {
+      activeController = null;
+      cancelButton.disabled = true;
+    }
+  }
 }
+
 loadButton.addEventListener("click", loadParcels);
+
 cancelButton.addEventListener("click", () => {
-  // TODO 5: отмените текущий запрос через activeController.abort().
+  if (activeController) {
+    activeController.abort("MANUAL");
+  }
 });
